@@ -2,62 +2,54 @@ name: workorder-impl
 
 services:
 
-  # ── メッセージバス ─────────────────────────────────────────────────
-  nats:
-    image: nats:2.10-alpine
+  # 業務の API・Building OS との連携・運用ダッシュボード（/dashboard）を 1 つのプロセスで動かす
+  workorder:
+    build: .
     ports:
-      - "4222:4222"
-      - "8222:8222"
-    command: ["-c", "/etc/nats/nats-server.conf"]
-    volumes:
-      - ./infra/nats/nats-server.conf:/etc/nats/nats-server.conf:ro
-    healthcheck:
-      test: ["CMD", "nc", "-z", "localhost", "4222"]
-      interval: 5s
-      retries: 5
-
-  # ── バックエンド（全ビジネスロジック統合） ────────────────────────────
-  backend:
-    build:
-      context: .
-      dockerfile: services/backend/Dockerfile
-    ports:
-      - "8000:8000"
+      - "${WO_PORT:-8000}:8000"
     environment:
-      - NATS_URL=nats://nats:4222
+      - WO_AUTH=${WO_AUTH:-}
+      - WO_AUTH_ISSUER=${WO_AUTH_ISSUER:-}
+      - WO_AUTH_CLIENT_ID=${WO_AUTH_CLIENT_ID:-workorder}
+      - WO_AUTH_JWKS_URL=${WO_AUTH_JWKS_URL:-}
       - BUILDING_OS_URL=${BUILDING_OS_URL:-http://localhost:5000}
       - BUILDING_OS_TOKEN=${BUILDING_OS_TOKEN:-}
+      - BUILDING_OS_TOKEN_URL=${BUILDING_OS_TOKEN_URL:-}
+      - BUILDING_OS_CLIENT_ID=${BUILDING_OS_CLIENT_ID:-}
+      - BUILDING_OS_CLIENT_SECRET=${BUILDING_OS_CLIENT_SECRET:-}
+      - WO_DB_PATH=/data/workorder.db
+      # 実施記録の書き出し。WO_EXPORT_DIR は /data の下（例: /data/exports）に置ける
+      - WO_EXPORT_DIR=${WO_EXPORT_DIR:-}
+      - WO_SYNTHETIC=${WO_SYNTHETIC:-}
+      - WO_VERSION=${WO_VERSION:-}
+      - INTAKE_POINTS=${INTAKE_POINTS:-}
+      - INTAKE_CATEGORY_MAP=${INTAKE_CATEGORY_MAP:-}
+      # 自動の割り当ての全体の設定。ビルごとの入・切は API で決める
+      - AUTO_WORK_TYPE_MAP=${AUTO_WORK_TYPE_MAP:-}
+      - AUTO_START_TIMEOUT_MIN=${AUTO_START_TIMEOUT_MIN:-60}
+      - AUTO_MAX_TIMEOUTS=${AUTO_MAX_TIMEOUTS:-3}
+      - AUTO_CHECK_INTERVAL_SEC=${AUTO_CHECK_INTERVAL_SEC:-60}
       - BUILDING_SYNC_INTERVAL_SEC=300
       - ESCALATION_THRESHOLD_SEC=1800
       - ESCALATION_CHECK_INTERVAL_SEC=60
-      - SCHEDULE_INTERVAL_SEC=300
+      - SCHEDULE_INTERVAL_SEC=${SCHEDULE_INTERVAL_SEC:-300}
       - NOTIFY_ADAPTER=${NOTIFY_ADAPTER:-email}
       - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
       - WEBHOOK_URL=${WEBHOOK_URL:-}
+      - PORTAL_API_URL=${PORTAL_API_URL:-}
       - SMTP_HOST=${SMTP_HOST:-}
-    depends_on:
-      nats:
-        condition: service_healthy
+      - SMTP_PORT=${SMTP_PORT:-}
+      - SMTP_SECURITY=${SMTP_SECURITY:-}
+      - SMTP_USERNAME=${SMTP_USERNAME:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - MAIL_FROM=${MAIL_FROM:-}
+    volumes:
+      - backend-data:/data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 10s
       timeout: 5s
       retries: 6
 
-  # ── 運用ダッシュボード（UI BFF + 静的配信） ───────────────────────────
-  ops-dashboard:
-    build:
-      context: .
-      dockerfile: services/ops_dashboard/Dockerfile
-    ports:
-      - "8006:8000"
-    environment:
-      - BACKEND_URL=http://backend:8000
-    depends_on:
-      backend:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
+volumes:
+  backend-data:

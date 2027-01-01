@@ -17,15 +17,12 @@
 #
 # 既知の仕様 vs 実装の差分:
 #   - Booking競合: 仕様「CONFLICTED ステータスで生成・発行継続」
-#                  実装「409 を返して Booking 拒否」(routes/workorders.py)
-#   - 自動生成 WO のタスク: ticket.estimate.approved トリガーで生成される WO は
-#                  tasks=[] で作成される。step 9 でこの動作を明示する。
+#                  実装「409 を返して Booking 拒否」(workorder/api/workorders.py)
 
 set -euo pipefail
 
 # ── サービス URL ──────────────────────────────────────────────────────────────
 BACKEND="${BACKEND_URL:-http://localhost:8000}"
-OPS_DASHBOARD="${OPS_DASHBOARD_URL:-http://localhost:8006}"
 
 # 処理待機秒数（非同期処理の完了を待つ）
 WAIT_SEC="${PROPAGATION_WAIT_SEC:-1}"
@@ -43,27 +40,24 @@ ok()    { echo -e "${GREEN}  ✓ $*${RESET}"; }
 info()  { echo -e "${YELLOW}  ℹ $*${RESET}"; }
 fail()  { echo -e "${RED}  ✗ $*${RESET}"; exit 1; }
 
+# 認証を付けて動かしているときは、workorder-operator のアクセストークンを WO_TOKEN に入れる
+AUTH=(-H "Authorization: Bearer ${WO_TOKEN:-none}")
+
 curl_post() {
     curl -sf --max-time 10 -X POST "$1" \
-        -H "Content-Type: application/json" \
+        "${AUTH[@]}" -H "Content-Type: application/json" \
         -d "$2"
 }
-curl_patch() { curl -sf --max-time 10 -X PATCH "$1"; }
-curl_get()   { curl -sf --max-time 10 "$1"; }
+curl_patch() { curl -sf --max-time 10 "${AUTH[@]}" -X PATCH "$1"; }
+curl_get()   { curl -sf --max-time 10 "${AUTH[@]}" "$1"; }
 
 # ── ヘルスチェック ────────────────────────────────────────────────────────────
 step "0. サービス起動確認"
-for url_label in \
-        "${BACKEND}/healthz:backend" \
-        "${OPS_DASHBOARD}/healthz:ops-dashboard"; do
-    url="${url_label%%:*}"
-    label="${url_label##*:}"
-    if curl -sf --max-time 5 "${url}" > /dev/null 2>&1; then
-        ok "${label} → healthy"
-    else
-        fail "${label} (${url}) が応答しません。docker compose up -d を実行してください。"
-    fi
-done
+if curl -sf --max-time 5 "${BACKEND}/healthz" > /dev/null 2>&1; then
+    ok "${BACKEND} → healthy"
+else
+    fail "${BACKEND} が応答しません。docker compose up -d を実行してください。"
+fi
 
 # ── Step 1: IoTEvent 投入 ─────────────────────────────────────────────────────
 step "1. IoTEvent 投入 → backend POST /ingest/iot-event"
@@ -154,10 +148,7 @@ ok "  title=${WO_TITLE}  type=${WO_TYPE}  status=${WO_STATUS}"
 # ── Step 9: ServiceTask 完了報告 ─────────────────────────────────────────────
 step "9. ServiceTask 完了報告 → backend"
 if [ -z "${TASK_IDS}" ]; then
-    info "自動生成 WO のタスクリストは空です（既知の動作）"
-    info "FUN-WO-001 実装: _auto_create_work_order は tasks=[] で WO を生成します"
-    info "手動で POST /work-orders (tasks フィールド付き) した場合はここで PATCH が発行されます"
-    info "WO ステータスは ${WO_STATUS} のままです（全タスク完了で Completed へ遷移）"
+    fail "自動生成 WO に作業がありません（承認で 1 件付くはずです）"
 else
     for TASK_ID in ${TASK_IDS}; do
         COMPLETE_RESP=$(curl_patch "${BACKEND}/work-orders/${WO_ID}/tasks/${TASK_ID}/complete")
@@ -181,8 +172,8 @@ PAYMENT_ID=$(echo "${PAYMENT_RESP}" | jq -r '.payment_id')
 ok "Payment 登録: id=${PAYMENT_ID}"
 
 # ── Step 11: Ops Dashboard フロー確認 ────────────────────────────────────────
-step "11. Ops Dashboard フロー確認 → ops-dashboard GET /ops/flows"
-FLOWS=$(curl_get "${OPS_DASHBOARD}/ops/flows")
+step "11. Ops Dashboard フロー確認 → GET /ops/flows"
+FLOWS=$(curl_get "${BACKEND}/ops/flows")
 FLOW_COUNT=$(echo "${FLOWS}" | jq '.flows | length')
 ok "集約フロー件数: ${FLOW_COUNT}"
 
@@ -194,8 +185,8 @@ if [ -n "${FLOW}" ]; then
     ok "対象フロー発見: problem_flags=${PROBLEMS}"
 else
     info "WO ID でのフロー直接特定不可（Ops Dashboard の集約ロジックによる）"
-    info "GET ${OPS_DASHBOARD}/ops/flows  で全フロー参照可能"
-    info "GET ${OPS_DASHBOARD}/ops/problems  で未解決問題のみ表示"
+    info "GET ${BACKEND}/ops/flows  で全フロー参照可能"
+    info "GET ${BACKEND}/ops/problems  で未解決問題のみ表示"
 fi
 
 # ── サマリー ─────────────────────────────────────────────────────────────────
@@ -212,12 +203,11 @@ echo "  Flows    : ${FLOW_COUNT} フロー in Ops Dashboard"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 echo "追加確認:"
-echo "  ダッシュボード UI : ${OPS_DASHBOARD}/dashboard"
-echo "  未解決問題一覧    : ${OPS_DASHBOARD}/ops/problems"
+echo "  ダッシュボード UI : ${BACKEND}/dashboard"
+echo "  未解決問題一覧    : ${BACKEND}/ops/problems"
 echo "  バックエンドログ  : docker compose logs backend"
-echo "  全フロー詳細      : curl -s ${OPS_DASHBOARD}/ops/flows | jq ."
+echo "  全フロー詳細      : curl -s ${BACKEND}/ops/flows | jq ."
 echo ""
 echo "仕様 vs 実装の既知差分:"
 echo "  Booking競合 : 仕様=CONFLICTED ステータスで継続、実装=409 で拒否"
-echo "                → services/backend/gutp_backend/routes/workorders.py"
-echo "  自動生成 WO : FUN-WO-001 で tasks=[] となる（別途タスク追加 API が必要）"
+echo "                → workorder/api/workorders.py"
