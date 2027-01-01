@@ -1,0 +1,90 @@
+# IF-BSSP-035 0.2.0-draft の写しに、結果 closed を足したもの（Issue #15）
+components:
+  schemas:
+    ZonedTime: {type: string, format: date-time, pattern: 'T.*(Z|[+-]\d{2}:\d{2})$'}
+    ZonedTimeOrNull: {oneOf: [{$ref: '#/components/schemas/ZonedTime'}, {type: 'null'}]}
+    SbrIriOrNull:
+      oneOf:
+        - {type: string, pattern: '^https://www\.sbco\.or\.jp/ont/resource/[^\s<>"{}|\\^`]+$'}
+        - {type: 'null'}
+    WorkType:
+      type: string
+      enum: [wt-inspection, wt-cleaning, wt-monitoring-patrol, wt-measurement, wt-check-investigation, wt-repair-replacement, wt-adjustment, wt-arrangement-contact]
+    InterruptionReason:
+      type: string
+      enum: [waiting_parts, waiting_people, equipment_fault, access_blocked, end_of_work_hours, other]
+    FailureReason:
+      type: string
+      enum: [location_unknown, no_access, cannot_repair, other]
+    Interruption:
+      type: object
+      additionalProperties: false
+      required: [reason, started_at, ended_at]
+      properties:
+        reason: {$ref: '#/components/schemas/InterruptionReason'}
+        started_at: {$ref: '#/components/schemas/ZonedTime'}
+        ended_at: {$ref: '#/components/schemas/ZonedTimeOrNull'}
+    WorkRecord:
+      type: object
+      additionalProperties: false
+      required: [record_id, synthetic, work_type, origin, demand_ref, building_id, space_iri, equipment_iri, performer, reassigned, created_at, due_at, assigned_at, started_at, ended_at, work_minutes, interruptions, outcome, failure_reason]
+      properties:
+        record_id: {type: string, minLength: 1}
+        synthetic: {type: boolean}
+        work_type: {oneOf: [{$ref: '#/components/schemas/WorkType'}, {type: 'null'}]}
+        origin: {type: string, enum: [inquiry, periodic, fault, manual]}
+        demand_ref: {type: [string, 'null'], minLength: 1}
+        building_id: {type: string, minLength: 1}
+        space_iri: {$ref: '#/components/schemas/SbrIriOrNull'}
+        equipment_iri: {$ref: '#/components/schemas/SbrIriOrNull'}
+        performer:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, headcount]
+              properties:
+                kind: {type: string, enum: [human, robot]}
+                headcount: {type: integer, minimum: 1}
+            - {type: 'null'}
+        reassigned: {type: integer, minimum: 0}
+        created_at: {$ref: '#/components/schemas/ZonedTime'}
+        due_at: {$ref: '#/components/schemas/ZonedTimeOrNull'}
+        assigned_at: {$ref: '#/components/schemas/ZonedTimeOrNull'}
+        started_at: {$ref: '#/components/schemas/ZonedTimeOrNull'}
+        ended_at: {$ref: '#/components/schemas/ZonedTimeOrNull'}
+        work_minutes: {type: [number, 'null'], minimum: 0}
+        interruptions: {type: array, items: {$ref: '#/components/schemas/Interruption'}}
+        outcome: {type: string, enum: [completed, failed, cancelled, closed, open]}
+        failure_reason: {oneOf: [{$ref: '#/components/schemas/FailureReason'}, {type: 'null'}]}
+      allOf:
+        - if: {properties: {outcome: {const: completed}}}
+          then:
+            properties: {work_type: {type: string}, performer: {type: object}, assigned_at: {type: string}, started_at: {type: string}, ended_at: {type: string}, work_minutes: {type: number}}
+        - if: {properties: {outcome: {const: failed}}}
+          then: {properties: {performer: {type: object}, assigned_at: {type: string}, ended_at: {type: string}, failure_reason: {type: string}}}
+          else: {properties: {failure_reason: {type: 'null'}}}
+        - if: {properties: {outcome: {const: cancelled}}}
+          then: {properties: {ended_at: {type: string}}}
+        - if: {properties: {outcome: {const: closed}}}
+          then: {properties: {ended_at: {type: string}, work_minutes: {type: 'null'}}}
+        - if: {properties: {outcome: {const: open}}}
+          then: {properties: {ended_at: {type: 'null'}, work_minutes: {type: 'null'}}}
+    ExportMeta:
+      type: object
+      additionalProperties: false
+      required: [format, synthetic, building_ids, period, exported_at, record_count, records_sha256, source_version]
+      properties:
+        format: {type: string, const: work-records/1}
+        synthetic: {type: boolean}
+        building_ids: {type: array, minItems: 1, uniqueItems: true, items: {type: string, minLength: 1}}
+        period:
+          type: object
+          additionalProperties: false
+          required: [from, to]
+          properties:
+            from: {$ref: '#/components/schemas/ZonedTime'}
+            to: {$ref: '#/components/schemas/ZonedTime'}
+        exported_at: {$ref: '#/components/schemas/ZonedTime'}
+        record_count: {type: integer, minimum: 0}
+        records_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        source_version: {type: string, minLength: 1}

@@ -1,0 +1,6 @@
+# イメージに要るものだけを送る
+*
+!pyproject.toml
+!uv.lock
+!workorder
+**/__pycache__
